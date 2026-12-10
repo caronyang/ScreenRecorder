@@ -9,11 +9,13 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import config
+import hotkey
 import i18n
 import region_ui
 from audio_sources import AudioSource, discover_sources
@@ -78,25 +80,26 @@ class FloatingBar:
         self.win.withdraw()
 
         box = tk.Frame(self.win, bg="#202124", highlightbackground="#444",
-                       highlightthickness=1, padx=10, pady=8)
+                       highlightthickness=1, padx=3, pady=2)
         box.pack(fill="both", expand=True)
 
         self.time_var = tk.StringVar(value="00:00:00")
         left = tk.Frame(box, bg="#202124")
-        left.pack(side="left", padx=(0, 12))
+        left.pack(side="left", padx=(0, 3))
         self.lbl_rec = tk.Label(left, text=t("bar_rec"), fg="#ff5252",
-                                bg="#202124", font=ui_font(10, True))
+                                bg="#202124", font=ui_font(7, True))
         self.lbl_rec.pack(anchor="w")
         tk.Label(left, textvariable=self.time_var, fg="#ffffff", bg="#202124",
-                 font=("Consolas", 15, "bold")).pack(anchor="w")
+                 font=("Consolas", 9, "bold")).pack(anchor="w")
 
         self.btn_stop = tk.Button(box, text=t("bar_stop"), command=on_stop,
                                   bg="#ff5252", fg="white",
                                   activebackground="#ff1744",
                                   activeforeground="white", relief="flat",
-                                  font=ui_font(10, True),
-                                  padx=14, pady=6, cursor="hand2")
-        self.btn_stop.pack(side="right")
+                                  bd=0, highlightthickness=0,
+                                  font=ui_font(8, True),
+                                  padx=7, pady=0, cursor="hand2")
+        self.btn_stop.pack(side="right", fill="y")
 
         # 拖曳移動
         self._off = (0, 0)
@@ -107,8 +110,8 @@ class FloatingBar:
         box.bind("<B1-Motion>", self._motion)
 
     def apply_lang(self) -> None:
-        self.lbl_rec.config(text=t("bar_rec"), font=ui_font(10, True))
-        self.btn_stop.config(text=t("bar_stop"), font=ui_font(10, True))
+        self.lbl_rec.config(text=t("bar_rec"), font=ui_font(7, True))
+        self.btn_stop.config(text=t("bar_stop"), font=ui_font(8, True))
 
     def _press(self, e):
         self._off = (e.x_root - self.win.winfo_x(), e.y_root - self.win.winfo_y())
@@ -118,13 +121,33 @@ class FloatingBar:
         y = e.y_root - self._off[1]
         self.win.geometry(f"+{x}+{y}")
 
-    def show(self) -> None:
+    def show(self, region=None) -> None:
+        """顯示控制列。有錄影區時優先放在區域外,避免擋住錄影內容。"""
         sw = self.win.winfo_screenwidth()
         sh = self.win.winfo_screenheight()
         self.win.update_idletasks()
         w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
-        self.win.geometry(f"+{sw - w - 40}+{sh - h - 70}")
+        x, y = self._place(region, sw, sh, w, h)
+        self.win.geometry(f"+{x}+{y}")
         self.win.deiconify()
+
+    @staticmethod
+    def _place(region, sw: int, sh: int, w: int, h: int) -> tuple[int, int]:
+        """找一個在螢幕內、且不與錄影區重疊的位置;找不到就回右下角。"""
+        gap, edge = 12, 24
+        default = (sw - w - 40, sh - h - 70)
+        if region is None:
+            return default
+        for x, y in (
+            (region.right + gap, region.bottom + gap),   # 區域右下
+            (region.left - w - gap, region.bottom + gap),  # 區域左下
+            (region.right + gap, region.top - h - gap),  # 區域右上
+            (region.left - w - gap, region.top - h - gap),  # 區域左上
+        ):
+            if (edge <= x and x + w <= sw - edge
+                    and edge <= y and y + h <= sh - edge):
+                return x, y
+        return default
 
     def hide(self) -> None:
         self.win.withdraw()
@@ -150,6 +173,13 @@ class App:
         self.bar = FloatingBar(root, self.stop_recording)
         self.outline = region_ui.RegionOutline(root)   # 錄影範圍虛線框
 
+        # 全域快捷鍵:背景執行緒只設定事件,由 _poll 在主執行緒處理
+        self._hotkey_event = threading.Event()
+        self.hotkey = hotkey.GlobalHotkey(
+            config.get("hotkey") or hotkey.DEFAULT_SPEC,
+            self._hotkey_event.set)
+        self.hotkey_ok = False
+
         fps_text = f"{config.get('fps')} FPS"
         if fps_text not in FPS_OPTIONS:
             fps_text = FPS_OPTIONS[0]
@@ -165,6 +195,8 @@ class App:
 
         self._build()
         self._build_menu()
+        self.hotkey_ok = self.hotkey.start()
+        self._update_hotkey_label()
         root.after(200, self._poll)
 
         # 已有錄影區域 -> 立刻標示(狀態列 + 綠色虛線框)
@@ -232,11 +264,16 @@ class App:
                                    font=("Consolas", 16, "bold"))
         self.timer_lbl.grid(row=4, column=2, padx=10, pady=(14, 4))
 
+        # 快捷鍵提示
+        self.hotkey_lbl = ttk.Label(frm, text="", foreground="#777")
+        self.hotkey_lbl.grid(row=5, column=0, columnspan=3, sticky="w",
+                             padx=10, pady=(4, 0))
+
         # 狀態
-        ttk.Separator(frm).grid(row=5, column=0, columnspan=3,
+        ttk.Separator(frm).grid(row=6, column=0, columnspan=3,
                                 sticky="we", padx=10, pady=(8, 4))
         ttk.Label(frm, textvariable=self.status_var,
-                  foreground="#555").grid(row=6, column=0, columnspan=3,
+                  foreground="#555").grid(row=7, column=0, columnspan=3,
                                           sticky="w", padx=10, pady=(0, 2))
 
     def _build_menu(self) -> None:
@@ -295,6 +332,7 @@ class App:
         self.audio_box.config(values=labels)
 
         self._update_region_label()
+        self._update_hotkey_label()
         running = self.recorder is not None and self.recorder.is_running
         if running:
             self.rec_btn.config(text=t("btn_stop"), font=ui_font(14, True))
@@ -332,6 +370,12 @@ class App:
             self.region_var.set(f"({r.left}, {r.top}) · {r.width} × {r.height}")
         else:
             self.region_var.set(t("region_none"))
+
+    def _update_hotkey_label(self) -> None:
+        spec = hotkey.display(self.hotkey.spec)
+        self.hotkey_lbl.config(
+            text=t("hotkey_hint", hotkey=spec) if self.hotkey_ok
+            else t("hotkey_unavailable", hotkey=spec))
 
     def _on_audio_select(self, _event=None) -> None:
         idx = self.audio_box.current()
@@ -430,7 +474,7 @@ class App:
         self._set_status(t("status_recording", src=src))
         if self.hide_var.get():
             self.root.withdraw()
-            self.bar.show()
+            self.bar.show(self.region)
 
     def stop_recording(self) -> None:
         rec = self.recorder
@@ -456,6 +500,9 @@ class App:
 
     # ---------------- 週期性更新
     def _poll(self) -> None:
+        if self._hotkey_event.is_set():
+            self._hotkey_event.clear()
+            self._on_hotkey()
         rec = self.recorder
         if rec is not None and rec.is_running:
             text = fmt_duration(rec.elapsed)
@@ -465,6 +512,16 @@ class App:
                 self.stop_recording()
         self.root.after(200, self._poll)
 
+    def _on_hotkey(self) -> None:
+        """快捷鍵:立即開始錄影;錄影中則停止。"""
+        # 有對話框或框選介面正在進行(有 grab)時忽略,避免重入
+        if self.root.grab_current() is not None:
+            return
+        if self.recorder is not None and self.recorder.is_running:
+            self.stop_recording()
+        else:
+            self.start_recording()
+
     def on_close(self) -> None:
         rec = self.recorder
         if rec is not None and rec.is_running:
@@ -472,6 +529,7 @@ class App:
                                        t("dlg_quit_msg")):
                 return
             self.stop_recording()
+        self.hotkey.stop()
         self._persist()              # 離開前確保設定已存檔
         self.outline.destroy()
         self.root.destroy()

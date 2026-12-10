@@ -61,6 +61,15 @@ def _even(v: int) -> int:
     return max(16, v - (v % 2))
 
 
+def _video_crf() -> int:
+    """H.264 品質參數(越小越好、檔案越大);由設定檔 "crf" 控制。"""
+    import config
+    try:
+        return min(40, max(10, int(config.get("crf"))))
+    except (TypeError, ValueError):
+        return 22
+
+
 @dataclass(frozen=True)
 class Region:
     """螢幕區域 (左上角 + 寬高),單位為實像素。"""
@@ -235,9 +244,8 @@ class Recorder:
             self._vstream.height = self.region.height
             self._vstream.pix_fmt = "yuv420p"
             self._vstream.options = {
-                "preset": "veryfast",
-                "crf": "20",
-                "tune": "zerolatency",
+                "preset": "fast",
+                "crf": str(_video_crf()),
             }
             if cap is not None and cap.active:
                 dev_rate = int(cap.samplerate)

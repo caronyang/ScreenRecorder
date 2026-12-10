@@ -2,7 +2,7 @@
 
 ![Platform](https://img.shields.io/badge/platform-Windows-blue) ![Python](https://img.shields.io/badge/python-3.13-green) ![i18n](https://img.shields.io/badge/UI-English_%2F_%E7%B9%81%E4%BD%93%E4%B8%AD%E6%96%87-orange)
 
-A single-exe Windows screen recorder: select any region, record system audio at the same time, export MP4 (H.264 + AAC). UI available in **English (default)** and **繁體中文**.
+A Windows screen recorder: select any region, record system audio at the same time, export MP4 (H.264 + AAC). UI available in **English (default)** and **繁體中文**.
 
 單一 exe 的 Windows 螢幕錄影工具:可任意框選範圍、同步錄製系統聲音,輸出 MP4 (H.264 + AAC)。介面提供**英文(預設)**與**繁體中文**。
 
@@ -16,27 +16,37 @@ A single-exe Windows screen recorder: select any region, record system audio at 
 
 - ✅ **Screen recording** — GPU-accelerated capture (DXGI Desktop Duplication, up to 60 fps at 1080p) with automatic GDI fallback
 - ✅ **Any region selection** — semi-transparent mask; the whole screen stays visible while dragging (the selected area shows the desktop through), with live size and crosshair
-- ✅ **Recording outline** — a green dashed rectangle marks the region on screen and stays visible during recording; it is drawn outside the region (never captured) and is fully mouse-transparent
-- ✅ **Single exe** — no Python installation needed; custom app icon (exe and window title bar)
+- ✅ **Recording outline** — a green dashed rectangle marks the region on screen and stays visible during recording; it is excluded from the captured image (so it never appears in the video, even when it hugs the screen edges) and is fully mouse-transparent
+- ✅ **Installer / portable folder** — no Python installation needed; the setup installs it for you (or run the portable folder); custom app icon (exe and window title bar)
 - ✅ **Synchronized audio** — system audio via WASAPI loopback (original digital volume, always stereo, works on any PC without a Stereo Mix device) or a microphone
 - ✅ **English / 繁體中文 UI** — switchable via the menu bar (*Settings ▸ Language*); the choice is remembered per user
 - ✅ **Settings are remembered** — save location, language, last region, frame rate and both recording options are stored in a settings file and restored on the next launch
+- **Global recording hotkey** — **Ctrl+Alt+R** starts recording instantly from anywhere (even while this app is in the background), and stops it again; the combination is configurable in the settings file
 
 ### Usage
 
-**Run the exe**
+**Install / run**
+
+Run the installer (installs for the current user, adds Start Menu shortcuts and an uninstaller):
 
 ```
-dist\ScreenRecorder.exe
+dist\ScreenRecorderSetup-1.1.exe
+```
+
+Or run the portable folder directly (no installation):
+
+```
+dist\ScreenRecorder\ScreenRecorder.exe
 ```
 
 1. Click **Select region** — the screen dims (the desktop stays clearly visible); drag out the area to record (live width × height, ESC cancels)
 2. A **green dashed rectangle** now marks the region; it remains visible while recording and does not block the mouse
 3. Choose the **audio source** (default *System audio* = the sound the video is playing) and the **frame rate**
-4. Click **● Start recording** — if *Settings ▸ Hide main window while recording* is on, a draggable floating control bar appears at the bottom-right
+4. Click **● Start recording** — if *Settings ▸ Hide main window while recording* is on, a draggable floating control bar appears next to the recorded region (bottom-right when there is no free space), so it stays out of the recording whenever possible
 5. Click **■ Stop** — the file is saved, and its folder opens automatically if *Settings ▸ Open file location when finished* is on
 
 > Selecting a region again replaces it; canceling keeps the previous one.
+> The global hotkey **Ctrl+Alt+R** starts recording instantly from anywhere (even while the app is in the background); press it again to stop.
 
 Files are saved to `Users\<you>\Videos\ScreenRecording_YYYYMMDD_HHMMSS.mp4` by default.
 
@@ -52,13 +62,15 @@ Files are saved to `Users\<you>\Videos\ScreenRecording_YYYYMMDD_HHMMSS.mp4` by d
 
 **Settings file**
 
-Preferences (save location, language, last selected region, both toggles, frame rate) are stored in:
+Preferences (save location, language, last selected region, both toggles, frame rate, hotkey) are stored in:
 
 ```
 %APPDATA%\ScreenRecorder\config.json
 ```
 
 It is created automatically on first launch; every later launch loads and applies it — no need to set things up twice. The file is plain JSON (safe to edit by hand); delete it to reset everything to defaults.
+
+The recording hotkey is the `hotkey` entry, e.g. `"hotkey": "ctrl+alt+r"` (modifiers `ctrl`/`alt`/`shift`/`win`, keys `A`-`Z`, `0`-`9` or `F1`-`F24`).
 
 **Example: record a YouTube video**
 
@@ -90,7 +102,7 @@ python -m venv .venv
 .venv\Scripts\python main.py --lang zh  :: switch to 繁體中文
 ```
 
-### Build the exe
+### Build the app
 
 ```bat
 build.bat
@@ -99,15 +111,15 @@ build.bat
 or manually:
 
 ```bat
-.venv\Scripts\python -m PyInstaller --noconfirm --clean --onefile --windowed ^
+.venv\Scripts\python -m PyInstaller --noconfirm --clean --onedir --windowed ^
     --name ScreenRecorder ^
     --icon assets\icon.ico --add-data "assets;assets" ^
     --collect-all av --collect-all dxcam --collect-data sounddevice ^
     main.py
-dist\ScreenRecorder.exe --selftest
+dist\ScreenRecorder\ScreenRecorder.exe --selftest
 ```
 
-Output: `dist\ScreenRecorder.exe` (about 58 MB, icon embedded).
+Output: `dist\ScreenRecorder\` folder (run `ScreenRecorder.exe` inside it). To build the installer, compile `installer.iss` with Inno Setup: `iscc installer.iss` → `dist\ScreenRecorderSetup-1.1.exe`.
 
 **Replace the icon**
 
@@ -251,7 +263,7 @@ python -m venv .venv
 .venv\Scripts\python main.py --lang zh  :: 切換成繁體中文
 ```
 
-### 重新打包 exe
+### 重新打包
 
 ```bat
 build.bat
@@ -260,15 +272,15 @@ build.bat
 或手動:
 
 ```bat
-.venv\Scripts\python -m PyInstaller --noconfirm --clean --onefile --windowed ^
+.venv\Scripts\python -m PyInstaller --noconfirm --clean --onedir --windowed ^
     --name ScreenRecorder ^
     --icon assets\icon.ico --add-data "assets;assets" ^
     --collect-all av --collect-all dxcam --collect-data sounddevice ^
     main.py
-dist\ScreenRecorder.exe --selftest
+dist\ScreenRecorder\ScreenRecorder.exe --selftest
 ```
 
-產出:`dist\ScreenRecorder.exe`(約 58 MB,含嵌入圖示)。
+產出:`dist\ScreenRecorder\` 資料夾(執行裡面的 `ScreenRecorder.exe`)。安裝檔用 Inno Setup 編譯 `installer.iss`:`iscc installer.iss` → `dist\ScreenRecorderSetup-1.1.exe`。
 
 **更換程式圖示**
 

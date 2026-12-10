@@ -21,6 +21,8 @@ DEFAULTS: dict = {
     "hide_main": True,      # hide main window while recording
     "open_after": True,     # open file location when finished
     "fps": 30,              # frame rate
+    "hotkey": "ctrl+alt+r",  # global start/stop hotkey, e.g. "ctrl+alt+r" / "f9"
+    "crf": 22,              # H.264 quality: lower = better/larger (18-28)
 }
 
 
@@ -53,10 +55,16 @@ def _clean(data: dict) -> dict:
 
     out["hide_main"] = bool(out["hide_main"])
     out["open_after"] = bool(out["open_after"])
+    if not isinstance(out["hotkey"], str) or not out["hotkey"].strip():
+        out["hotkey"] = DEFAULTS["hotkey"]
     try:
         out["fps"] = int(out["fps"])
     except (TypeError, ValueError):
         out["fps"] = DEFAULTS["fps"]
+    try:
+        out["crf"] = min(40, max(10, int(out["crf"])))
+    except (TypeError, ValueError):
+        out["crf"] = DEFAULTS["crf"]
     return out
 
 

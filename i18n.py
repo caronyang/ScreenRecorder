@@ -45,6 +45,8 @@ _STRINGS: dict[str, dict[str, str]] = {
         "status_saved": "Saved: {path} ({size})",
         "status_failed": "Recording failed: {err}",
         "audio_none_disp": "None",
+        "hotkey_hint": "Recording hotkey: {hotkey}",
+        "hotkey_unavailable": "Recording hotkey: {hotkey} (unavailable)",
         # dialogs
         "dlg_no_region_title": "Select a region",
         "dlg_no_region_msg": "Please select the region you want to record first.",
@@ -100,6 +102,8 @@ _STRINGS: dict[str, dict[str, str]] = {
         "status_saved": "已儲存:{path}({size})",
         "status_failed": "錄影失敗:{err}",
         "audio_none_disp": "無",
+        "hotkey_hint": "錄影快捷鍵:{hotkey}",
+        "hotkey_unavailable": "錄影快捷鍵:{hotkey}(無法註冊)",
         "dlg_no_region_title": "請先框選",
         "dlg_no_region_msg": "請先框選要錄影的區域範圍。",
         "dlg_cannot_start": "無法開始錄影",

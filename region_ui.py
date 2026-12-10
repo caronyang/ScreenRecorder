@@ -7,7 +7,9 @@
   - 上層 chrome: 不套 alpha 的亮色層,只畫提示文字、十字線、選取框線,
                保持清晰銳利。
 錄影範圍框(RegionOutline):
-  - 選完區域後顯示在錄影區外側的綠色虛線框,錄影期間持續保留。
+  - 選完區域後顯示在錄影區四周的綠色虛線框,錄影期間持續保留。
+  - 貼齊螢幕邊緣時框線夾在螢幕內,並以 SetWindowDisplayAffinity
+    排除於擷取畫面之外,因此永遠不會被錄進影片。
   - WS_EX_TRANSPARENT 完全滑鼠穿透,不影響任何操作。
 """
 from __future__ import annotations
@@ -28,12 +30,59 @@ _WS_EX_TRANSPARENT = 0x00000020
 _WS_EX_TOOLWINDOW = 0x00000080
 _WS_EX_NOACTIVATE = 0x08000000
 
+_SWP_NOSIZE = 0x0001
+_SWP_NOACTIVATE = 0x0010
+_SWP_SHOWWINDOW = 0x0040
+_HWND_TOPMOST = -1
+_WDA_EXCLUDEFROMCAPTURE = 0x00000011
+
+
+class _POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
 
 def virtual_screen() -> tuple[int, int, int, int]:
     """回傳 (left, top, width, height),涵蓋所有螢幕。"""
     u = ctypes.windll.user32
     return (u.GetSystemMetrics(76), u.GetSystemMetrics(77),
             u.GetSystemMetrics(78), u.GetSystemMetrics(79))
+
+
+def _cursor_pos() -> tuple[int, int] | None:
+    """滑鼠指標位置(實像素,螢幕座標)。"""
+    pt = _POINT()
+    if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+        return pt.x, pt.y
+    return None
+
+
+def _move(win, left: int, top: int) -> None:
+    """把視窗移到絕對座標 (left, top)。
+
+    Tk 的 geometry 字串沿用 X11 語意:「+x」是絕對座標,但「-x」代表
+    距螢幕右緣 x 像素,不是絕對負座標 -> 多螢幕(虛擬桌面在負座標)
+    時會放錯位置。直接呼叫 SetWindowPos 才能精準貼齊螢幕邊緣。
+    """
+    user32 = ctypes.windll.user32
+    hwnd = user32.GetParent(win.winfo_id()) or win.winfo_id()
+    user32.SetWindowPos(ctypes.c_void_p(hwnd), ctypes.c_void_p(_HWND_TOPMOST),
+                        int(left), int(top), 0, 0,
+                        _SWP_NOSIZE | _SWP_NOACTIVATE | _SWP_SHOWWINDOW)
+
+
+def exclude_from_capture(win) -> bool:
+    """讓視窗不出現在螢幕錄影/截圖中(Windows 10 2004+);失敗回傳 False。
+
+    畫面上仍然看得到,只是擷取畫面時會被排除 -> 提示框線可以貼齊
+    錄影區邊緣甚至疊在錄影區內,也不會被錄進影片。
+    """
+    user32 = ctypes.windll.user32
+    hwnd = user32.GetParent(win.winfo_id()) or win.winfo_id()
+    try:
+        return bool(user32.SetWindowDisplayAffinity(
+            ctypes.c_void_p(hwnd), _WDA_EXCLUDEFROMCAPTURE))
+    except Exception:
+        return False
 
 
 def _set_click_through(win) -> None:
@@ -55,7 +104,6 @@ def select_region(on_done, on_cancel=None) -> None:
     import tkinter as tk
 
     vs_left, vs_top, vs_w, vs_h = virtual_screen()
-    geo = f"{vs_w}x{vs_h}{vs_left:+d}{vs_top:+d}"
     state = {"start": None}
 
     # ---- 底層:半透明遮罩(可看見整個螢幕),選取區穿透
@@ -64,7 +112,7 @@ def select_region(on_done, on_cancel=None) -> None:
     dim.attributes("-topmost", True)
     dim.attributes("-transparentcolor", MASK)   # 順序:先 colorkey
     dim.attributes("-alpha", ALPHA)             # 再 alpha -> 兩者同時生效
-    dim.geometry(geo)
+    dim.geometry(f"{vs_w}x{vs_h}")
     dcanvas = tk.Canvas(dim, bg=DIM, highlightthickness=0, cursor="crosshair")
     dcanvas.pack(fill="both", expand=True)
 
@@ -73,10 +121,15 @@ def select_region(on_done, on_cancel=None) -> None:
     chrome.overrideredirect(True)
     chrome.attributes("-topmost", True)
     chrome.attributes("-transparentcolor", MASK)
-    chrome.geometry(geo)
+    chrome.geometry(f"{vs_w}x{vs_h}")
     ccanvas = tk.Canvas(chrome, bg=MASK, highlightthickness=0,
                         cursor="crosshair")
     ccanvas.pack(fill="both", expand=True)
+
+    # Tk 只負責尺寸;位置用絕對座標校正(見 _move)
+    dim.update_idletasks()
+    _move(dim, vs_left, vs_top)
+    _move(chrome, vs_left, vs_top)
 
     # ---- 繪製
     def draw_idle() -> None:
@@ -91,38 +144,57 @@ def select_region(on_done, on_cancel=None) -> None:
     def _rect(cur: tuple[int, int]):
         x0, y0 = state["start"]
         l, r = sorted((x0, cur[0]))
-        t, b = sorted((y0, cur[1]))
-        return l, t, r, b
+        top, bottom = sorted((y0, cur[1]))
+        return l, top, r, bottom
+
+    def _pt(e) -> tuple[int, int]:
+        """事件 -> 虛擬桌面座標,並夾在螢幕範圍內。
+
+        以事件的螢幕座標為準(視窗偏移、拖出邊界都不影響),
+        夾在螢幕內:拖到最上緣時座標就是 0,可完整錄到第 0 列。
+        指標最多只能到最後一個像素,距邊緣 1 像素時直接貼齊,
+        才能錄滿整個螢幕。
+        """
+        x, y = getattr(e, "x_root", None), getattr(e, "y_root", None)
+        if x is None or y is None:
+            x, y = _cursor_pos() or (0, 0)
+        x = min(max(x - vs_left, 0), vs_w)
+        y = min(max(y - vs_top, 0), vs_h)
+        if x >= vs_w - 1:
+            x = vs_w
+        if y >= vs_h - 1:
+            y = vs_h
+        return x, y
 
     def draw_drag(cur: tuple[int, int]) -> None:
-        l, t, r, b = _rect(cur)
+        l, top, r, bottom = _rect(cur)
         # 遮罩層:選取區挖洞 -> 完全顯示原畫面
         dcanvas.delete("all")
-        dcanvas.create_rectangle(l, t, r, b, fill=MASK, outline="")
+        dcanvas.create_rectangle(l, top, r, bottom, fill=MASK, outline="")
         # chrome 層:銳利的框線、十字線、尺寸
         ccanvas.delete("all")
-        ccanvas.create_rectangle(l, t, r, b, outline=ACCENT, width=3)
-        ccanvas.create_line(0, t, vs_w, t, fill=ACCENT, dash=(6, 6))
+        ccanvas.create_rectangle(l, top, r, bottom, outline=ACCENT, width=3)
+        ccanvas.create_line(0, top, vs_w, top, fill=ACCENT, dash=(6, 6))
         ccanvas.create_line(l, 0, l, vs_h, fill=ACCENT, dash=(6, 6))
-        w, h = r - l, b - t
-        ty = t - 14 if t > 34 else b + 22
+        w, h = r - l, bottom - top
+        ty = top - 14 if top > 34 else bottom + 22
         ccanvas.create_text(max(44, l), ty, text=f"{w} x {h}", fill=ACCENT,
                             font=("Consolas", 15, "bold"), anchor="w")
 
     # ---- 事件(兩層都綁,任一層收到都能操作)
     def on_press(e) -> None:
-        state["start"] = (e.x, e.y)
-        draw_drag((e.x, e.y))
+        state["start"] = _pt(e)
+        draw_drag(state["start"])
 
     def on_drag(e) -> None:
         if state["start"] is not None:
-            draw_drag((e.x, e.y))
+            draw_drag(_pt(e))
 
     def on_release(e) -> None:
         if state["start"] is None:
             return
-        l, t, r, b = _rect((e.x, e.y))
-        w, h = r - l, b - t
+        l, top, r, bottom = _rect(_pt(e))
+        w, h = r - l, bottom - top
         if w < MIN_SIZE or h < MIN_SIZE:
             state["start"] = None
             draw_idle()
@@ -131,9 +203,16 @@ def select_region(on_done, on_cancel=None) -> None:
                                 fill="#ffcc80",
                                 font=ui_font(17, True))
             return
-        w -= w % 2
-        h -= h % 2
-        region = Region(vs_left + l, vs_top + t, w, h)
+        # H.264 (yuv420p) 需要偶數寬高;貼齊螢幕邊緣時優先保留該邊
+        if w % 2:
+            if r == vs_w and l > 0:
+                l += 1
+            w -= 1
+        if h % 2:
+            if bottom == vs_h and top > 0:
+                top += 1
+            h -= 1
+        region = Region(vs_left + l, vs_top + top, w, h)
         _close()
         on_done(region)
 
@@ -189,21 +268,40 @@ class RegionOutline:
         import tkinter as tk
         self.hide()
         m = self._margin
-        w = region.width + 2 * m
-        h = region.height + 2 * m
+        i = self._inset
+        vl, vt, vw, vh = virtual_screen()
+        vr, vb = vl + vw, vt + vh
+
+        # 視窗外框:盡量框在錄影區外側,但一定留在螢幕內(負座標不可靠)
+        wl = max(region.left - m, vl)
+        wt = max(region.top - m, vt)
+        wr = min(region.right + m, vr)
+        wb = min(region.bottom + m, vb)
+        w, h = wr - wl, wb - wt
+
         win = tk.Toplevel(self._parent)
         win.overrideredirect(True)
         win.attributes("-topmost", True)
         win.attributes("-transparentcolor", MASK)  # 底皆穿透,只留虛線
-        win.geometry(f"{w}x{h}{region.left - m:+d}{region.top - m:+d}")
+        win.geometry(f"{w}x{h}")
         canvas = tk.Canvas(win, bg=MASK, highlightthickness=0)
         canvas.pack(fill="both", expand=True)
-        i = self._inset
-        canvas.create_rectangle(i, i, w - i, h - i,
-                                outline=ACCENT, width=2, dash=(7, 5))
-        # 小小的尺寸標籤(錄影區左上角外側)
-        win.deiconify()
+        win.update_idletasks()
+        _move(win, wl, wt)
         _set_click_through(win)   # 滑鼠完全穿透,不影響任何操作
+        excluded = exclude_from_capture(win)
+
+        # 虛線畫在錄影區外側 i 像素;貼齊螢幕邊緣時夾在螢幕內才看得到。
+        # 若系統不支援「排除錄影」,就不往內縮,確保虛線不會被錄進畫面。
+        if excluded:
+            x0, y0 = max(region.left - i, vl + 1), max(region.top - i, vt + 1)
+            x1 = min(region.right + i, vr - 1)
+            y1 = min(region.bottom + i, vb - 1)
+        else:
+            x0, y0 = region.left - i, region.top - i
+            x1, y1 = region.right + i, region.bottom + i
+        canvas.create_rectangle(x0 - wl, y0 - wt, x1 - wl, y1 - wt,
+                                outline=ACCENT, width=2, dash=(7, 5))
         self._win = win
 
     def hide(self) -> None:
